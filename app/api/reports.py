@@ -32,6 +32,8 @@ def create_report():
     if data.get("taskId") in (None, ""):
         raise ApiError("Выберите выполненную задачу", 422, {"taskId": "Обязательное поле"})
     task = get_or_404(Task, parse_int(data["taskId"], "taskId"), "Задача")
+    if not task.column.is_done:
+        raise ApiError("Выберите выполненную задачу", 422, {"taskId": "Задача ещё не выполнена"})
     report = Report(author_id=user.id, task_id=task.id, title=task.title, notes=opt_str(data, "notes", ""))
     db.session.add(report)
     db.session.flush()

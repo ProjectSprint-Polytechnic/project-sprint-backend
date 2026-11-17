@@ -1,6 +1,6 @@
 """Профиль, настройки, список людей. Экраны: #/profile, окно «Настройки», выпадающие списки людей."""
 from ..extensions import db
-from ..models import DEFAULT_NOTIFY, User
+from ..models import Attachment, DEFAULT_NOTIFY, User
 from ..utils import (
     ApiError, auth_required, body, current_user, get_or_404, leader_required, opt_str, parse_date, parse_int,
     search_term,
@@ -41,15 +41,21 @@ def update_me():
             raise ApiError("Такой email уже зарегистрирован", 422, {"email": "Email занят"})
         user.email = email
     if "avatarId" in data:
-        from ..models import Attachment
-        if data["avatarId"] is None:
-            user.avatar_id = None
-        else:
-            att = get_or_404(Attachment, parse_int(data["avatarId"], "avatarId"), "Файл")
-            if att.owner_id != user.id or not att.mime.startswith("image/"):
+        from .files import AVATAR_MIME_TYPES, file_mime
+        avatar_id = None
+        if data["avatarId"] is not None:
+            avatar = get_or_404(Attachment, parse_int(data["avatarId"], "avatarId"), "Файл")
+            if avatar.owner_id != user.id or file_mime(avatar.filename) not in AVATAR_MIME_TYPES:
                 raise ApiError("Аватар должен быть вашим изображением", 422, {"avatarId": "Неверный файл"})
-            att.target_type, att.target_id = "avatar", user.id
-            user.avatar_id = att.id
+            if avatar.target_type and (avatar.target_type, avatar.target_id) != ("avatar", user.id):
+                raise ApiError("Изображение уже прикреплено", 422, {"avatarId": "Файл уже используется"})
+            avatar.target_type, avatar.target_id = "avatar", user.id
+            avatar_id = avatar.id
+        if user.avatar_id is not None and user.avatar_id != avatar_id:
+            previous = db.session.get(Attachment, user.avatar_id)
+            if previous and (previous.target_type, previous.target_id) == ("avatar", user.id):
+                previous.target_type = previous.target_id = None
+        user.avatar_id = avatar_id
     db.session.commit()
     return user.to_profile()
 
@@ -112,8 +118,11 @@ def list_users():
 @api_bp.get("/users/<int:user_id>")
 @auth_required
 def get_user(user_id: int):
-    user = get_or_404(User, user_id, "Пользователь")
-    data = user.to_profile()
+    profile = get_or_404(User, user_id, "Пользователь")
+    viewer = current_user()
+    if viewer.id != profile.id and not viewer.is_leader:
+        return profile.to_public()
+    data = profile.to_profile()
     data.pop("settings", None)
     return data
 

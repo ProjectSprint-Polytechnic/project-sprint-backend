@@ -34,6 +34,14 @@ def _membership(chat_id: int, user_id: int) -> ChatMember:
     return m
 
 
+def _advance_last_read(member: ChatMember, message_id: int) -> None:
+    db.session.execute(
+        db.update(ChatMember)
+        .where(ChatMember.id == member.id, ChatMember.last_read_id < message_id)
+        .values(last_read_id=message_id)
+    )
+
+
 def chat_to_dict(chat: Chat, me: User) -> dict:
     my = next((m for m in chat.members if m.user_id == me.id), None)
     other = None if chat.is_group else next((m.user for m in chat.members if m.user_id != me.id), None)
@@ -165,16 +173,20 @@ def list_messages(chat_id: int):
     args = request.args
     limit = parse_int(args.get("limit", 100), "limit", 1, 500)
     stmt = db.select(Message).where(Message.chat_id == chat_id)
-    if args.get("after"):
-        stmt = stmt.where(Message.id > parse_int(args["after"], "after"))
+    after = args.get("after")
+    if after:
+        stmt = stmt.where(Message.id > parse_int(after, "after"))
     if args.get("before"):
         stmt = stmt.where(Message.id < parse_int(args["before"], "before"))
     q = search_term()
     if q:
         stmt = stmt.where(Message.text.ilike(f"%{q}%"))
-    msgs = list(reversed(db.session.scalars(stmt.order_by(Message.id.desc()).limit(limit)).all()))
+    order = Message.id.asc() if after else Message.id.desc()
+    msgs = list(db.session.scalars(stmt.order_by(order).limit(limit)))
+    if not after:
+        msgs.reverse()
     if msgs and msgs[-1].id > member.last_read_id and not q:
-        member.last_read_id = msgs[-1].id
+        _advance_last_read(member, msgs[-1].id)
         db.session.commit()
     return [m.to_dict(me.id) for m in msgs]
 
@@ -188,11 +200,13 @@ def send_message(chat_id: int):
     text = (opt_str(data, "text", "", 10000) or "")
     if not text and not data.get("files"):
         raise ApiError("Пустое сообщение", 422, {"text": "Введите сообщение"})
+    # Allocate message IDs in commit order within a chat so cursors never skip late commits.
+    db.session.execute(db.select(Chat.id).where(Chat.id == chat_id).with_for_update())
     msg = Message(chat_id=chat_id, author_id=me.id, text=text)
     db.session.add(msg)
     db.session.flush()
     attach_files(data.get("files"), me, "message", msg.id)
-    member.last_read_id = msg.id
+    _advance_last_read(member, msg.id)
     db.session.commit()
     return msg.to_dict(me.id), 201
 
@@ -202,7 +216,7 @@ def send_message(chat_id: int):
 def mark_read(chat_id: int):
     member = _membership(chat_id, current_user().id)
     last = db.session.scalar(db.select(db.func.max(Message.id)).where(Message.chat_id == chat_id)) or 0
-    member.last_read_id = max(member.last_read_id, last)
+    _advance_last_read(member, last)
     db.session.commit()
     return {"ok": True}
 

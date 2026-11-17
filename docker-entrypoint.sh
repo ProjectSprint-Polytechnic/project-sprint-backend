@@ -4,6 +4,6 @@ set -e
 flask db upgrade
 # SEED=1 — заполнить пустую базу тестовыми данными (если уже заполнена — пропускаем)
 if [ "$SEED" = "1" ]; then
-  flask seed || true
+  flask seed --if-empty
 fi
 exec "$@"

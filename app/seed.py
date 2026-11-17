@@ -250,11 +250,16 @@ def reset_all() -> None:
 def register_cli(app) -> None:
     @app.cli.command("seed")
     @click.option("--reset", is_flag=True, help="Очистить все таблицы перед заполнением")
-    def seed_command(reset: bool):
+    @click.option("--if-empty", is_flag=True, help="Пропустить, если в базе уже есть пользователи")
+    def seed_command(reset: bool, if_empty: bool):
         """Заполнить базу тестовыми данными."""
+        if reset and if_empty:
+            raise click.UsageError("Выберите один из параметров: --reset или --if-empty")
         if reset:
             reset_all()
         elif db.session.scalar(db.select(db.func.count(User.id))):
+            if if_empty:
+                return
             raise click.ClickException("База уже заполнена. Используйте: flask seed --reset")
         seed_all()
         click.echo(f"Готово. Вход: ivan / {PASSWORD} (руководитель), alisa / {PASSWORD} (студент)")

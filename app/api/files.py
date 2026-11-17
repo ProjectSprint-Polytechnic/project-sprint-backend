@@ -9,25 +9,70 @@ import os
 import uuid
 
 from flask import current_app, request, send_from_directory
-from werkzeug.utils import secure_filename
 
 from ..extensions import db
-from ..models import Attachment, HelpRequest
+from ..models import Attachment, ChatMember, CompetencyTopic, HelpRequest, Message, Recommendation, Report, Task, User
 from ..utils import ApiError, attach_files, auth_required, body, current_user, get_or_404, req_str
 from . import api_bp
 
 BLOCKED_EXT = {".exe", ".bat", ".cmd", ".sh", ".js", ".msi", ".com", ".scr", ".html", ".htm", ".svg"}
+AVATAR_MIME_TYPES = {
+    "image/avif", "image/bmp", "image/gif", "image/jpeg", "image/png", "image/vnd.microsoft.icon",
+    "image/webp", "image/x-icon",
+}
+INLINE_MIME_TYPES = AVATAR_MIME_TYPES | {"application/pdf"}
 
 
-def _save(storage, owner_id: int) -> Attachment:
+def file_mime(filename: str) -> str:
+    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
+def _can_read(att: Attachment, user: User) -> bool:
+    target_id = att.target_id
+    if not att.target_type:
+        return att.owner_id == user.id
+    if att.target_type == "avatar":
+        profile = db.session.get(User, target_id) if target_id is not None else None
+        return att.owner_id == user.id or bool(profile and profile.avatar_id == att.id)
+    if target_id is None:
+        return False
+    if att.target_type == "task":
+        return db.session.get(Task, target_id) is not None
+    if att.target_type == "message":
+        message = db.session.get(Message, target_id)
+        return bool(message and db.session.scalar(db.select(ChatMember.id).where(
+            ChatMember.chat_id == message.chat_id, ChatMember.user_id == user.id,
+        )))
+    if att.target_type == "report":
+        report = db.session.get(Report, target_id)
+        return bool(report and (report.author_id == user.id or user.is_leader))
+    if att.target_type == "topic":
+        topic = db.session.get(CompetencyTopic, target_id)
+        return bool(topic and (topic.user_id == user.id or user.is_leader))
+    if att.target_type == "recommendation":
+        recommendation = db.session.get(Recommendation, target_id)
+        return bool(recommendation and (user.id in (recommendation.author_id, recommendation.recipient_id)
+                                        or user.is_leader))
+    if att.target_type == "help":
+        help_request = db.session.get(HelpRequest, target_id)
+        return bool(help_request and (help_request.user_id == user.id or user.is_leader))
+    return False
+
+
+def _upload_name(storage) -> str:
     original = (storage.filename or "file").replace("\\", "/").rsplit("/", 1)[-1][:255] or "file"
-    ext = os.path.splitext(secure_filename(original) or original)[1].lower()
+    ext = os.path.splitext(original)[1].strip().lower()
     if ext in BLOCKED_EXT:
         raise ApiError(f"Файлы {ext} загружать нельзя", 422, {"file": "Недопустимый тип файла"})
-    stored = f"{uuid.uuid4().hex}{ext}"
+    return original
+
+
+def _save(storage, original: str, owner_id: int, new_paths: list[str]) -> Attachment:
+    stored = uuid.uuid4().hex
     path = os.path.join(current_app.config["UPLOAD_FOLDER"], stored)
+    new_paths.append(path)
     storage.save(path)
-    mime = storage.mimetype or mimetypes.guess_type(original)[0] or "application/octet-stream"
+    mime = file_mime(original)
     att = Attachment(owner_id=owner_id, filename=original, stored_name=stored, mime=mime, size=os.path.getsize(path))
     db.session.add(att)
     return att
@@ -42,8 +87,21 @@ def upload():
     one = request.files.get("file")
     if not many and not one:
         raise ApiError("Файл не передан (поле file)", 422, {"file": "Выберите файл"})
-    saved = [_save(f, user.id) for f in (many or [one])]
-    db.session.commit()
+    uploads = [(file, _upload_name(file)) for file in (many or [one])]
+    new_paths = []
+    try:
+        saved = [_save(file, name, user.id, new_paths) for file, name in uploads]
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        for path in new_paths:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                current_app.logger.exception("Could not remove an incomplete upload")
+        raise
     result = [a.to_dict() for a in saved]
     return (result if many else result[0]), 201
 
@@ -51,17 +109,26 @@ def upload():
 @api_bp.get("/files/<int:file_id>")
 @auth_required
 def download(file_id: int):
-    """Скачать файл (нужен заголовок Authorization). ?inline=1 — открыть в браузере (картинки, PDF)."""
+    """Скачать доступное вложение. ?inline=1 — открыть растровое изображение или PDF."""
     att = get_or_404(Attachment, file_id, "Файл")
-    inline = request.args.get("inline") == "1"
-    return send_from_directory(current_app.config["UPLOAD_FOLDER"], att.stored_name, mimetype=att.mime,
-                               as_attachment=not inline, download_name=att.filename)
+    if not _can_read(att, current_user()):
+        raise ApiError("Файл не найден", 404)
+    mime = file_mime(att.filename)
+    inline = request.args.get("inline") == "1" and mime in INLINE_MIME_TYPES
+    response = send_from_directory(current_app.config["UPLOAD_FOLDER"], att.stored_name,
+                                   mimetype=mime if inline else "application/octet-stream",
+                                   as_attachment=not inline, download_name=att.filename)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @api_bp.delete("/files/<int:file_id>")
 @auth_required
 def delete_file(file_id: int):
     att, user = get_or_404(Attachment, file_id, "Файл"), current_user()
+    if not _can_read(att, user):
+        raise ApiError("Файл не найден", 404)
     if att.owner_id != user.id and not user.is_leader:
         raise ApiError("Удалить можно только свой файл", 403)
     remove_file(att)

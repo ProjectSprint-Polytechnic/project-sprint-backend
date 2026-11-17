@@ -1,4 +1,7 @@
 import io
+from pathlib import Path
+
+from werkzeug.datastructures import FileStorage
 
 
 # ------------------------------------------------------------------ авторизация
@@ -48,6 +51,18 @@ def test_profile_and_settings(client, student):
     r = client.post("/api/me/password", headers=student, json={"oldPassword": "politech123", "newPassword": "newpass1"})
     assert r.status_code == 200
     assert client.post("/api/auth/login", json={"login": "alisa", "password": "newpass1"}).status_code == 200
+
+
+def test_profile_contact_visibility(client, student, leader, login):
+    details = {"email": "student@example.test", "phone": "123456789", "telegram": "@student"}
+    assert client.patch("/api/me", headers=student, json=details).status_code == 200
+    for viewer in (student, leader):
+        profile = client.get("/api/users/5", headers=viewer)
+        assert profile.status_code == 200
+        assert {key: profile.json[key] for key in details} == details
+    public = client.get("/api/users/5", headers=login("dmitry"))
+    assert public.status_code == 200 and public.json["id"] == 5
+    assert not any(key in public.json for key in details)
 
 
 # ------------------------------------------------------------------ задачи
@@ -170,6 +185,122 @@ def test_reports_with_files(client, student, app):
     bad = client.post("/api/files", headers=student, data={"file": (io.BytesIO(b"x"), "virus.exe")},
                       content_type="multipart/form-data")
     assert bad.status_code == 422
+
+
+def _upload_attachment(client, owner, filename="document.txt"):
+    uploaded = client.post("/api/files", headers=owner,
+                           data={"file": (io.BytesIO(b"file contents"), filename)},
+                           content_type="multipart/form-data")
+    assert uploaded.status_code == 201
+    return uploaded.json
+
+
+def test_file_read_permissions_follow_parent_record(client, student, leader, login):
+    peer = login("dmitry")
+    attachment = _upload_attachment(client, student)
+    assert client.get(attachment["url"], headers=student).status_code == 200
+    assert client.get(attachment["url"], headers=peer).status_code == 404
+    assert client.post("/api/reports", headers=student,
+                       json={"taskId": 7, "files": [attachment["id"]]}).status_code == 201
+    assert client.get(attachment["url"], headers=leader).status_code == 200
+    assert client.get(attachment["url"], headers=peer).status_code == 404
+
+    chat = client.post("/api/chats", headers=student, json={"person": 9})
+    assert chat.status_code == 201
+    attachment = _upload_attachment(client, student)
+    message = client.post(f"/api/chats/{chat.json['id']}/messages", headers=student,
+                          json={"files": [attachment["id"]]})
+    assert message.status_code == 201
+    assert client.get(attachment["url"], headers=peer).data == b"file contents"
+    assert client.get(attachment["url"], headers=leader).status_code == 404
+
+    attachment = _upload_attachment(client, student)
+    task = client.post("/api/tasks", headers=student,
+                       json={"column": "plans", "title": "План занятия", "files": [attachment["id"]]})
+    assert task.status_code == 201
+    assert client.get(attachment["url"], headers=peer).data == b"file contents"
+
+
+def test_avatar_access_follows_current_profile_and_preserves_existing_attachment(client, student, login):
+    peer = login("dmitry")
+    first = _upload_attachment(client, student, "avatar.png")
+    second = _upload_attachment(client, student, "replacement.png")
+    assert client.patch("/api/me", headers=student, json={"avatarId": first["id"]}).status_code == 200
+    image = client.get(first["url"] + "?inline=1", headers=peer)
+    assert image.status_code == 200 and image.content_type == "image/png"
+    assert image.headers["X-Content-Type-Options"] == "nosniff"
+    assert image.headers["Cache-Control"] == "private, no-store"
+
+    assert client.patch("/api/me", headers=student, json={"avatarId": second["id"]}).status_code == 200
+    assert client.get(first["url"], headers=peer).status_code == 404
+    report = client.post("/api/reports", headers=student, json={"taskId": 7, "files": [first["id"]]})
+    assert report.status_code == 201
+    assert client.patch("/api/me", headers=student, json={"avatarId": first["id"]}).status_code == 422
+    assert client.get(f"/api/reports/{report.json['id']}", headers=student).json["files"] == report.json["files"]
+    assert client.get("/api/me", headers=student).json["avatar"] == second["url"]
+
+    assert client.patch("/api/me", headers=student, json={"avatarId": None}).status_code == 200
+    assert client.get(second["url"], headers=peer).status_code == 404
+    assert client.patch("/api/me", headers=student, json={"avatarId": second["id"]}).status_code == 200
+    assert client.delete(second["url"], headers=student).status_code == 204
+    assert client.get("/api/me", headers=student).json["avatar"] is None
+
+
+def test_private_attachments_allow_parent_readers(client, student, leader, login):
+    peer = login("dmitry")
+    topic_file = _upload_attachment(client, student)
+    topic = client.post("/api/competencies/topics", headers=student,
+                        json={"tech": "python", "title": "Проверка навыка", "files": [topic_file["id"]]})
+    assert topic.status_code == 201
+    assert client.get(topic_file["url"], headers=leader).status_code == 200
+    assert client.get(topic_file["url"], headers=peer).status_code == 404
+
+    help_file = _upload_attachment(client, student)
+    help_request = client.post("/api/help", headers=student,
+                               json={"text": "Вопрос по учебному проекту", "files": [help_file["id"]]})
+    assert help_request.status_code == 201
+    assert client.get(help_file["url"], headers=leader).status_code == 200
+    assert client.get(help_file["url"], headers=peer).status_code == 404
+
+    recommendation_file = _upload_attachment(client, leader)
+    recommendation = client.post("/api/recommendations", headers=leader,
+                                 json={"to": 5, "text": "Материалы курса", "files": [recommendation_file["id"]]})
+    assert recommendation.status_code == 201
+    assert client.get(recommendation_file["url"], headers=student).status_code == 200
+    assert client.get(recommendation_file["url"], headers=peer).status_code == 404
+
+
+def test_non_previewable_file_is_an_attachment(client, student):
+    attachment = _upload_attachment(client, student, "notes.txt")
+    response = client.get(attachment["url"] + "?inline=1", headers=student)
+    assert response.status_code == 200
+    assert response.content_type == "application/octet-stream"
+    assert response.headers["Content-Disposition"].startswith("attachment;")
+
+
+def test_upload_batch_cleans_files_when_storage_fails(client, student, app, monkeypatch):
+    upload_folder = Path(app.config["UPLOAD_FOLDER"])
+    before = set(upload_folder.iterdir())
+    save = FileStorage.save
+
+    def save_then_fail_second_file(self, path):
+        save(self, path)
+        if self.filename == "second.txt":
+            raise OSError("storage interrupted")
+
+    monkeypatch.setattr(FileStorage, "save", save_then_fail_second_file)
+    response = client.post("/api/files", headers=student, content_type="multipart/form-data", data={
+        "files": [(io.BytesIO(b"first"), "first.txt"), (io.BytesIO(b"second"), "second.txt")],
+    })
+    assert response.status_code == 500
+    assert set(upload_folder.iterdir()) == before
+
+
+def test_seed_if_empty_keeps_existing_database(client, app):
+    result = app.test_cli_runner().invoke(args=["seed", "--if-empty"])
+    assert result.exit_code == 0
+    result = app.test_cli_runner().invoke(args=["seed"])
+    assert result.exit_code != 0
 
 
 # ------------------------------------------------------------------ чаты

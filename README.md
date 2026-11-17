@@ -87,7 +87,7 @@ Access-токен живёт 12 часов, refresh — 30 дней (`POST /api/
 | Профиль, Настройки | `GET/PATCH /me` | данные профиля (объект `me`) |
 | | `PATCH /me/settings` | `{theme, lang, notify}` |
 | | `POST /me/password` | `{oldPassword, newPassword}` |
-| Люди | `GET /users?q=`, `GET /users/:id` | массив `people` |
+| Люди | `GET /users?q=`, `GET /users/:id` | карточки каталога. Полный профиль доступен владельцу и руководителю |
 | | `PATCH /users/:id/role` | сменить роль (руководитель) |
 | Справочники | `GET /meta` | хештеги, цвета разделов, технологии |
 | Задачи | `GET /columns`, `POST/PATCH/DELETE /columns/:id` | разделы доски |
@@ -102,14 +102,14 @@ Access-токен живёт 12 часов, refresh — 30 дней (`POST /api/
 | | `GET /competencies/team`, `GET /competencies/departments` | для руководителя |
 | | `GET/POST /recommendations`, `POST /recommendations/:id/read`, `POST /recommendations/read-all` | рекомендации |
 | Проекты | `GET /projects?status=&mine=1&q=`, `POST`, `GET/PATCH/DELETE /projects/:id` | вместе с этапами `stages` и участниками `members` (id) |
-| Отчёты | `GET /reports?all=1`, `POST /reports {taskId, notes, files}`, `GET/PATCH/DELETE /reports/:id` | отчёты по задачам |
+| Отчёты | `GET /reports?all=1`, `POST /reports {taskId, notes, files}`, `GET/PATCH/DELETE /reports/:id` | новый отчёт можно создать для задачи в колонке «Готовые» |
 | Сообщения | `GET /chats?q=`, `POST /chats` | создать чат: `{person}` — личный (без дублей), `{title, isGroup, members}` — групповой, `{projectId}` — чат проекта |
 | | `GET /chats/:id/messages?after=&before=&q=` | переписка; открытие отмечает сообщения прочитанными |
 | | `POST /chats/:id/messages {text, files}` | отправить сообщение |
 | | `POST /chats/:id/read`, `GET /chats/unread`, `PATCH /chats/:id`, `POST /chats/:id/leave` | прочтение, счётчик, участники, выход |
 | Статистика | `GET /stats?period=all\|month\|week&q=` | KPI, `distribution`, `workHours`, `activity`, `team` по реальным данным |
 | Файлы | `POST /files` (multipart, поле `file` или `files`) | загрузка → `{id, name, url}` |
-| | `GET /files/:id?inline=1`, `DELETE /files/:id` | скачать или удалить |
+| | `GET /files/:id?inline=1`, `DELETE /files/:id` | доступ к вложению определяется доступом к записи. Растровые изображения и PDF можно открыть в браузере |
 | Помощь | `POST /help {text, files}`, `GET /help`, `PATCH /help/:id` | обращения в поддержку |
 
 ### Как прикреплять файлы
