@@ -12,7 +12,7 @@ from flask import current_app, request, send_from_directory
 
 from ..extensions import db
 from ..models import Attachment, ChatMember, CompetencyTopic, HelpRequest, Message, Recommendation, Report, Task, User
-from ..utils import ApiError, attach_files, auth_required, body, current_user, get_or_404, req_str
+from ..utils import ApiError, attach_files, auth_required, body, current_user, get_or_404, manages_project, req_str
 from . import api_bp
 
 BLOCKED_EXT = {".exe", ".bat", ".cmd", ".sh", ".js", ".msi", ".com", ".scr", ".html", ".htm", ".svg"}
@@ -45,7 +45,8 @@ def _can_read(att: Attachment, user: User) -> bool:
         )))
     if att.target_type == "report":
         report = db.session.get(Report, target_id)
-        return bool(report and (report.author_id == user.id or user.is_leader))
+        return bool(report and (report.author_id == user.id
+                                or manages_project(user, report.task and report.task.project_id)))
     if att.target_type == "topic":
         topic = db.session.get(CompetencyTopic, target_id)
         return bool(topic and (topic.user_id == user.id or user.is_leader))
@@ -130,7 +131,9 @@ def delete_file(file_id: int):
     if not _can_read(att, user):
         raise ApiError("Файл не найден", 404)
     if att.owner_id != user.id and not user.is_leader:
-        raise ApiError("Удалить можно только свой файл", 403)
+        task = db.session.get(Task, att.target_id) if att.target_type == "task" else None
+        if not task or not manages_project(user, task.project_id):
+            raise ApiError("Удалить можно только свой файл", 403)
     remove_file(att)
     db.session.commit()
     return "", 204

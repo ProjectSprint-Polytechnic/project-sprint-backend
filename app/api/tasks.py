@@ -8,7 +8,7 @@ from flask import request
 from ..extensions import db
 from ..models import BoardColumn, Project, Task, TaskComment, User, WorkLog, today, utcnow
 from ..utils import (
-    ApiError, attach_files, auth_required, body, current_user, get_or_404, leader_required, opt_str, parse_date,
+    ApiError, attach_files, auth_required, body, current_user, get_or_404, manages_project, opt_str, parse_date,
     parse_int, parse_user_id, req_str, search_term, str_list,
 )
 from . import api_bp
@@ -32,18 +32,21 @@ def list_columns():
 
 
 @api_bp.post("/columns")
-@leader_required
+@auth_required
 def create_column():
     """Новый раздел: {title, color, task?: {...}} — как окно «Новый раздел» (можно сразу с задачей)."""
-    data = body()
+    data, user = body(), current_user()
+    project_id = _project_id(data.get("projectId"))
+    if not manages_project(user, project_id):
+        raise ApiError("У вас нет прав на создание раздела", 403)
     last = db.session.scalar(db.select(db.func.max(BoardColumn.position))) or 0
     col = BoardColumn(title=req_str(data, "title", "Название", max_len=128),
-                      color=_color(data.get("color", "#727272")), position=last + 1)
+                      color=_color(data.get("color", "#727272")), position=last + 1, project_id=project_id)
     db.session.add(col)
     db.session.flush()
     created_task = None
     if isinstance(data.get("task"), dict) and (data["task"].get("title") or "").strip():
-        created_task = _create_task({**data["task"], "column": col.id}, current_user())
+        created_task = _create_task({**data["task"], "column": col.id}, user)
     db.session.commit()
     result = col.to_dict()
     if created_task:
@@ -51,10 +54,17 @@ def create_column():
     return result, 201
 
 
+def _managed_column(col_id: int) -> BoardColumn:
+    col = get_or_404(BoardColumn, col_id, "Раздел")
+    if not manages_project(current_user(), col.project_id):
+        raise ApiError("У вас нет прав на изменение раздела", 403)
+    return col
+
+
 @api_bp.patch("/columns/<int:col_id>")
-@leader_required
+@auth_required
 def update_column(col_id: int):
-    col, data = get_or_404(BoardColumn, col_id, "Раздел"), body()
+    col, data = _managed_column(col_id), body()
     if "title" in data:
         col.title = req_str(data, "title", "Название", max_len=128)
     if "color" in data:
@@ -66,17 +76,19 @@ def update_column(col_id: int):
 
 
 @api_bp.delete("/columns/<int:col_id>")
-@leader_required
+@auth_required
 def delete_column(col_id: int):
     """Удалить раздел. Если в нём есть задачи — передайте ?moveTo=<id колонки>."""
-    col = get_or_404(BoardColumn, col_id, "Раздел")
+    col = _managed_column(col_id)
     if col.key:
         raise ApiError("Базовые разделы удалить нельзя", 422)
     if col.tasks:
         target_id = request.args.get("moveTo")
         if not target_id:
-            raise ApiError("В разделе есть задачи — укажите moveTo", 422)
+            raise ApiError("Выберите раздел для переноса задач", 422)
         target = get_or_404(BoardColumn, parse_int(target_id, "moveTo"), "Раздел")
+        if target.id == col.id:
+            raise ApiError("Выберите другой раздел", 422)
         for t in list(col.tasks):
             _set_column(t, target)
     db.session.delete(col)
@@ -87,10 +99,22 @@ def delete_column(col_id: int):
 # ======================================================================= Задачи
 
 def _can_edit(task: Task, user: User) -> bool:
-    return user.is_leader or user.id in (task.assignee_id, task.author_id)
+    return user.id in (task.assignee_id, task.author_id) or manages_project(user, task.project_id)
+
+
+def _project_id(value) -> int | None:
+    if value in (None, ""):
+        return None
+    return get_or_404(Project, parse_int(value, "projectId"), "Проект").id
+
+
+def _check_column(task: Task, col: BoardColumn) -> None:
+    if col.project_id is not None and col.project_id != task.project_id:
+        raise ApiError("Раздел относится к другому проекту", 422)
 
 
 def _set_column(task: Task, col: BoardColumn) -> None:
+    _check_column(task, col)
     was_done = bool(task.column and task.column.is_done)
     if col.is_done and not was_done:
         task.progress = 100
@@ -110,9 +134,6 @@ def _apply_task_fields(task: Task, data: dict) -> None:
         task.notes = opt_str(data, "notes", "")
     if "assignee" in data:
         task.assignee_id = parse_user_id(data["assignee"], "assignee")
-    if "projectId" in data:
-        task.project_id = None if data["projectId"] in (None, "") else \
-            get_or_404(Project, parse_int(data["projectId"], "projectId"), "Проект").id
     if "start" in data:
         task.start = parse_date(data["start"], "start")
     if "end" in data:
@@ -140,9 +161,17 @@ def _resolve_column(value) -> BoardColumn:
 
 def _create_task(data: dict, user: User) -> Task:
     col = _resolve_column(data.get("column"))
-    task = Task(column=col, column_id=col.id, author_id=user.id, assignee_id=user.id, tags=["Срочное"],
+    task = Task(column_id=col.id, author_id=user.id, assignee_id=user.id, tags=["Срочное"],
                 description="", notes="", progress=0)
+    task.project_id = _project_id(data.get("projectId", col.project_id))
+    _check_column(task, col)
+    if task.project_id and not user.is_leader:
+        project = db.session.get(Project, task.project_id)
+        if user not in project.members:
+            raise ApiError("Добавить задачу могут участники проекта", 403)
     _apply_task_fields(task, data)
+    if task.assignee_id != user.id and not manages_project(user, task.project_id):
+        raise ApiError("Назначить исполнителя может руководитель или куратор", 403)
     if not task.title:
         raise ApiError("Заполните поле «Название задачи»", 422, {"title": "Обязательное поле"})
     if col.is_done:
@@ -201,10 +230,20 @@ def update_task(task_id: int):
     """Любые поля задачи + column (перетаскивание между колонками). Перенос в «Готовые» ставит 100%."""
     task, user, data = get_or_404(Task, task_id, "Задача"), current_user(), body()
     if not _can_edit(task, user):
-        raise ApiError("Изменять задачу могут исполнитель, автор или руководитель", 403)
+        raise ApiError("У вас нет прав на изменение задачи", 403)
+    if "projectId" in data:
+        destination = _project_id(data["projectId"])
+        if destination != task.project_id and not user.is_leader:
+            raise ApiError("Перенести задачу в другой проект может только руководитель", 403)
+        task.project_id = destination
+    assignee = task.assignee_id
     _apply_task_fields(task, data)
+    if assignee != task.assignee_id and not manages_project(user, task.project_id):
+        raise ApiError("Назначить исполнителя может руководитель или куратор", 403)
     if "column" in data:
         _set_column(task, _resolve_column(data["column"]))
+    else:
+        _check_column(task, task.column)
     attach_files(data.get("files"), user, "task", task.id)
     db.session.commit()
     return task.to_dict()
@@ -214,8 +253,8 @@ def update_task(task_id: int):
 @auth_required
 def delete_task(task_id: int):
     task, user = get_or_404(Task, task_id, "Задача"), current_user()
-    if not (user.is_leader or task.author_id == user.id):
-        raise ApiError("Удалять задачу может руководитель или автор", 403)
+    if not (task.author_id == user.id or manages_project(user, task.project_id)):
+        raise ApiError("Удалить задачу могут автор, руководитель и куратор проекта", 403)
     from .files import purge
     purge("task", task.id)
     db.session.delete(task)
@@ -247,7 +286,7 @@ def add_comment(task_id: int):
 @auth_required
 def delete_comment(comment_id: int):
     c, user = get_or_404(TaskComment, comment_id, "Комментарий"), current_user()
-    if not (user.is_leader or c.author_id == user.id):
+    if not (c.author_id == user.id or manages_project(user, c.task.project_id)):
         raise ApiError("Удалить можно только свой комментарий", 403)
     db.session.delete(c)
     db.session.commit()
@@ -286,7 +325,8 @@ def list_worklogs():
     uid = user.id if who == "me" else parse_int(who, "user")
     if uid != user.id and not user.is_leader:
         raise ApiError("Чужие часы видит только руководитель", 403)
-    stmt = db.select(WorkLog).where(WorkLog.user_id == uid).order_by(WorkLog.day.desc(), WorkLog.id.desc())
+    stmt = (db.select(WorkLog).where(WorkLog.user_id == uid, WorkLog.day <= today())
+            .order_by(WorkLog.day.desc(), WorkLog.id.desc()))
     if args.get("from"):
         stmt = stmt.where(WorkLog.day >= parse_date(args["from"], "from"))
     if args.get("to"):

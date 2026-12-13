@@ -1,155 +1,98 @@
-# ProjectSprint Mobile Backend
+# ProjectSprint Mobile · Backend
 
-Бэкенд ProjectSprint Mobile. Мобильный трекер командных проектов для студентов.
+Сервер студенческого трекера проектов. Flask обрабатывает запросы интерфейса, проверяет права участников и сохраняет данные в PostgreSQL. Вложения хранятся отдельно от базы.
 
-REST API для [веб-интерфейса ProjectSprint Mobile](https://github.com/ProjectSprint-Polytechnic/ProjectNew): вход и регистрация, канбан задач, дедлайны, компетенции и рекомендации, проекты, отчёты с файлами, чаты, статистика, профиль, настройки и «Помощь».
+[Запустить приложение с фронтендом](https://github.com/ProjectSprint-Polytechnic/project-sprint-frontend#readme) · [Справочник REST API](docs/api.md) · [Роли и проверка сценариев](https://github.com/ProjectSprint-Polytechnic/project-sprint-frontend/blob/main/docs/guide.md)
 
-## Быстрый старт через Docker
+## Запустить API и PostgreSQL
 
-```bash
-docker compose up --build
+Для отдельного сервера нужны Git и Docker с Compose.
+
+```sh
+git clone https://github.com/ProjectSprint-Polytechnic/project-sprint-backend.git
+cd project-sprint-backend
+docker compose up --build -d
+docker compose logs -f api
 ```
 
-- API: http://localhost:5001/api
-- Проверка: http://localhost:5001/api/health → `{"status": "ok"}`
-- Миграции применяются автоматически, база сразу заполняется тестовыми данными (`SEED=1` в `docker-compose.yml`).
+После запуска API выйдите из просмотра логов сочетанием Ctrl+C. Откройте [проверку состояния](http://localhost:5001/api/health) или выполните `curl -fsS http://localhost:5001/api/health`. Ответ `{"status":"ok"}` означает, что сервер подключился к базе.
 
-## Запуск без Docker
+Этот Compose предназначен для локальной разработки. Он открывает порт 5001 для API и 5432 для PostgreSQL. Если запущен весь стек из [project-sprint-frontend](https://github.com/ProjectSprint-Polytechnic/project-sprint-frontend), обращайтесь к `/api` на порту фронтенда. У двух конфигураций разные тома базы данных.
 
-Нужны Python 3.11+ и PostgreSQL 14+.
+## Демонстрационные данные
 
-```bash
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements-dev.txt
+Контейнер применяет миграции при старте. По умолчанию `SEED=1` заполняет пустую базу. Чтобы запустить сервер без примеров, задайте `SEED=0` в `.env` до первого запуска. Уже созданные записи при этом сохраняются.
 
-# создайте пользователя и базы в PostgreSQL
-psql -U postgres -c "CREATE USER politech WITH PASSWORD 'politech';"
-psql -U postgres -c "CREATE DATABASE politech OWNER politech;"
-psql -U postgres -c "CREATE DATABASE politech_test OWNER politech;"
+| Логин | Что проверить |
+| --- | --- |
+| `ivan` | Руководитель. Создаёт проекты и назначает куратора |
+| `elizaveta` | Куратор ProjectSprint Mobile в новом демо. Управляет задачами и чатом этого проекта |
+| `alisa` | Студент. Видит доску, работает со своими задачами, отправляет отчёты |
+| `mark`, `artemiy` | Преподаватели с правами руководителя |
+| `roman`, `andrey`, `olga`, `dmitry` | Другие участники для проверки совместной работы |
 
-cp .env.example .env               # при необходимости поправьте DATABASE_URL
-flask db upgrade                   # создать таблицы
-flask seed                         # тестовые данные (flask seed --reset — заново)
-flask run --port 5000 --debug      # http://localhost:5000
+Общий пароль демоаккаунтов задан в константе `PASSWORD` в [app/seed.py](app/seed.py). На новом стенде у проекта 12 задач, из них 8 выполнены. Имена, задачи и часы в примере условные.
+
+Деможурнал заполнен по 30 декабря 2026 года. Будущие часы появятся в статистике только с наступлением соответствующего дня. На реальные записи после 30 декабря ограничение не распространяется.
+
+При `SEED=1` команда `flask extend-demo-hours` также проверяет старый образец ProjectSprint по названию, описанию и составу команды. Она дополняет журнал после последней записи, сохраняя прежние задачи, проценты и назначения. На заполненной базе назначьте куратора через «Проекты» → «Подробнее» → «Редактировать». При обновлении существующие тимлиды сохраняют свои права.
+
+## Разработка без Docker
+
+Нужны Python 3.11 или новее и PostgreSQL 14 или новее. Создайте отдельные базы для приложения и тестов. Если локальный пользователь PostgreSQL может создавать базы, подойдут следующие команды.
+
+```sh
+createdb politech
+createdb politech_test
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+cp .env.example .env
 ```
 
-Тесты (16 тестов на отдельной базе `politech_test`):
+В `.env` укажите адреса обеих баз и свои ключи. Для `DATABASE_URL` и `TEST_DATABASE_URL` используйте формат `postgresql+psycopg://user:password@host:port/dbname`. Не добавляйте `.env` в Git.
 
-```bash
-pytest -q
+```sh
+flask db upgrade
+flask seed --if-empty
+flask run --port 5001
 ```
 
-Продакшен: `gunicorn -w 3 -b 0.0.0.0:5000 wsgi:app`. Обязательно задайте свои `SECRET_KEY` и `JWT_SECRET_KEY`.
+Пропустите команду `flask seed --if-empty`, если примеры не нужны. Для запуска Vite с этим сервером достаточно `npm ci` и `npm run dev` в каталоге фронтенда.
 
-## Коллекция Insomnia
+## Настройки
 
-Импортируйте [politech-insomnia.json](docs/politech-insomnia.json) в Insomnia. Коллекция содержит запросы к API и переменные окружения для локального запуска.
+| Переменная | Назначение |
+| --- | --- |
+| `DATABASE_URL`, `TEST_DATABASE_URL` | Рабочая и отдельная тестовая базы |
+| `SECRET_KEY`, `JWT_SECRET_KEY` | Ключи Flask и подписи токенов. Перед запуском с рабочими данными замените локальные значения |
+| `JWT_ACCESS_HOURS`, `JWT_REFRESH_DAYS` | Время жизни токенов. По умолчанию 12 часов и 30 дней |
+| `APP_TIMEZONE` | Часовой пояс дат и статистики. По умолчанию `Europe/Moscow` |
+| `CORS_ORIGINS` | Разрешённые адреса интерфейса через запятую |
+| `UPLOAD_FOLDER`, `MAX_UPLOAD_MB` | Каталог вложений и ограничение размера запроса. По умолчанию 20 МБ |
+| `SEED` | Заполнение демо при запуске контейнера |
 
-## Тестовые пользователи
+Значения для локального Python перечислены в [.env.example](.env.example). Для контейнеров проверьте секцию `environment` того файла Compose, из которого запускаете сервис.
 
-Пароль у всех — `politech123`.
+## Тесты и миграции
 
-| Логин | Кто | Роль |
-|---|---|---|
-| `ivan` | Иван Иванов, тим-лидер | руководитель |
-| `mark`, `artemiy` | преподаватели | руководитель |
-| `alisa`, `roman`, `andrey`, `elizaveta`, `olga`, `dmitry` | студенты | студент |
+**Тесты пересоздают таблицы в `TEST_DATABASE_URL`.** Перед запуском проверьте, что этот адрес ведёт в отдельную тестовую базу.
 
-Войти можно по логину или по email (`vania@mail.com`).
-
-## Авторизация
-
-JWT-токены. После `POST /api/auth/login` в ответе приходят `accessToken`, `refreshToken` и `user`. Во все остальные запросы передавайте заголовок:
-
+```sh
+python -m pytest -q
+flask db check
 ```
-Authorization: Bearer <accessToken>
-```
 
-Access-токен живёт 12 часов, refresh — 30 дней (`POST /api/auth/refresh` с refresh-токеном в заголовке).
-
-Роль хранится в базе (`accountRole`: `student` | `leader`), а не переключается в браузере. Только руководителю доступны:
-- создание разделов (колонок);
-- создание и удаление проектов;
-- рекомендации студентам;
-- навыки команды;
-- смена ролей.
-
-## Эндпоинты
-
-Все адреса начинаются с `/api`. Ошибки возвращаются в виде `{"error": "текст", "fields": {"поле": "текст"}}` с кодом 4xx. Для ошибок валидации это код 422, а ключи в `fields` совпадают с ключами `errors` во фронтенде (`login`, `pass`, `pass2`).
-
-| Раздел фронта | Метод и адрес | Что делает |
-|---|---|---|
-| Вход | `POST /auth/register` | `{login, password, password2, name?, email?}` |
-| | `POST /auth/login` | `{login, password, remember?}` |
-| | `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/restore` | обновить токен / выйти / «Восстановить» |
-| Профиль, Настройки | `GET/PATCH /me` | данные профиля (объект `me`) |
-| | `PATCH /me/settings` | `{theme, lang, notify}` |
-| | `POST /me/password` | `{oldPassword, newPassword}` |
-| Люди | `GET /users?q=`, `GET /users/:id` | карточки каталога. Полный профиль доступен владельцу и руководителю |
-| | `PATCH /users/:id/role` | сменить роль (руководитель) |
-| Справочники | `GET /meta` | хештеги, цвета разделов, технологии |
-| Задачи | `GET /columns`, `POST/PATCH/DELETE /columns/:id` | разделы доски |
-| | `GET /tasks?q=&column=&assignee=me&done=` | список задач |
-| | `POST /tasks`, `GET/PATCH/DELETE /tasks/:id` | работа с задачей |
-| | `PATCH /tasks/:id {column}` | перетаскивание; в «Готовые» ставит 100% |
-| | `GET/POST /tasks/:id/comments`, `DELETE /comments/:id` | комментарии |
-| Дедлайны | `GET /deadlines?mine=1` | `{overdue, week, later}` |
-| Часы | `GET/POST /worklogs`, `DELETE /worklogs/:id` | учёт часов `{hours, date?, taskId?}` |
-| Компетенции | `GET /competencies?user=` | формат `myCompetencies`, процент = доля тем со статусом done |
-| | `POST/PATCH/DELETE /competencies/topics/:id` | «Добавить компетенцию», редактировать тему |
-| | `GET /competencies/team`, `GET /competencies/departments` | для руководителя |
-| | `GET/POST /recommendations`, `POST /recommendations/:id/read`, `POST /recommendations/read-all` | рекомендации |
-| Проекты | `GET /projects?status=&mine=1&q=`, `POST`, `GET/PATCH/DELETE /projects/:id` | вместе с этапами `stages` и участниками `members` (id) |
-| Отчёты | `GET /reports?all=1`, `POST /reports {taskId, notes, files}`, `GET/PATCH/DELETE /reports/:id` | новый отчёт можно создать для задачи в колонке «Готовые» |
-| Сообщения | `GET /chats?q=`, `POST /chats` | создать чат: `{person}` — личный (без дублей), `{title, isGroup, members}` — групповой, `{projectId}` — чат проекта |
-| | `GET /chats/:id/messages?after=&before=&q=` | переписка; открытие отмечает сообщения прочитанными |
-| | `POST /chats/:id/messages {text, files}` | отправить сообщение |
-| | `POST /chats/:id/read`, `GET /chats/unread`, `PATCH /chats/:id`, `POST /chats/:id/leave` | прочтение, счётчик, участники, выход |
-| Статистика | `GET /stats?period=all\|month\|week&q=` | KPI, `distribution`, `workHours`, `activity`, `team` по реальным данным |
-| Файлы | `POST /files` (multipart, поле `file` или `files`) | загрузка → `{id, name, url}` |
-| | `GET /files/:id?inline=1`, `DELETE /files/:id` | доступ к вложению определяется доступом к записи. Растровые изображения и PDF можно открыть в браузере |
-| Помощь | `POST /help {text, files}`, `GET /help`, `PATCH /help/:id` | обращения в поддержку |
-
-### Как прикреплять файлы
-
-1. Загрузите файл: `POST /api/files` как `multipart/form-data`. В ответе придёт `{"id": 12, "name": "Отчёт.pdf", "url": "/api/files/12"}`.
-2. Передайте id при создании: `POST /api/reports {"taskId": 7, "notes": "...", "files": [12]}`. Так же работает для задач, тем компетенций, сообщений, рекомендаций и «Помощи».
-3. Аватар: `PATCH /api/me {"avatarId": 12}`.
-
-## Подключение фронтенда
-
-Инструкции для совместного запуска находятся в [репозитории фронтенда](https://github.com/ProjectSprint-Polytechnic/ProjectNew#readme). Разместите оба репозитория рядом: `project-sprint-backend` и `ProjectNew`.
-
-Фронтенд обращается к `/api` (переменная `VITE_API_BASE_URL`). При разработке Vite перенаправляет эти запросы на `http://localhost:5001` (переменная `API_PROXY_TARGET`), а при совместном запуске через Docker это делает nginx. Для запуска Flask напрямую на порту 5000 задайте `API_PROXY_TARGET=http://localhost:5000`. При обращении браузера к другому origin добавьте адрес фронтенда в `CORS_ORIGINS`.
-
-При работе с ответами API учитывайте:
-
-- `task.column` содержит числовой id колонки, `task.columnKey` содержит ключ базового раздела (`progress`, `plans`, `done`). При создании задачи `column` принимает id или ключ.
-- Даты приходят в формате ISO (`2026-10-21`).
-- `docs` и `files` содержат объекты `{id, name, url}`. Для скачивания файлов нужен заголовок `Authorization`.
-- У сообщений `mine` показывает, что сообщение отправил текущий пользователь, а `from` содержит id автора.
-- Роль пользователя приходит в `user.accountRole` (`student` или `leader`).
-- Новые сообщения доступны через `GET /api/chats/:id/messages?after=<последний id>`.
+Первая команда проверяет API на PostgreSQL. Вторая сравнивает модели с текущей схемой после `flask db upgrade`. Для обновления локального контейнера запустите `docker compose up --build -d` из прежнего каталога. Перед обновлением рабочего стенда сохраните копию базы и тома вложений.
 
 ## Структура
 
-```
-app/
-  __init__.py      create_app(), обработчики ошибок, JWT
-  config.py        настройки (из переменных окружения / .env)
-  models.py        таблицы PostgreSQL (SQLAlchemy 2)
-  utils.py         проверка полей, права, текущий пользователь
-  seed.py          тестовые данные из mock.js (команда flask seed)
-  api/             эндпоинты по разделам: auth, users, tasks, competencies,
-                   projects, reports, chats, stats, files, meta
-migrations/        миграции Alembic (flask db upgrade)
-tests/             pytest
-```
-
-## Чего пока нет
-
-- **Почта:** «Восстановить пароль» принимает заявку, но писем не отправляет — нужен SMTP-сервер.
-- **WebSocket:** чат работает через опрос. Если нужно мгновенно, можно добавить Flask-SocketIO.
-- **Несколько досок:** доска задач одна на всех. Задачу можно привязать к проекту через `projectId` и фильтровать `?projectId=`.
+| Путь | Содержимое |
+| --- | --- |
+| [app/api](app/api) | Маршруты по разделам приложения |
+| [app/models.py](app/models.py) | Модели SQLAlchemy и поля ответов |
+| [app/utils.py](app/utils.py) | Проверки прав, входных данных и обработка ошибок |
+| [app/seed.py](app/seed.py) | Команды для демостенда |
+| [migrations/versions](migrations/versions) | Изменения схемы Alembic |
+| [tests](tests) | Сценарии pytest |
+| [docs/politech-insomnia.json](docs/politech-insomnia.json) | Коллекция запросов для Insomnia |

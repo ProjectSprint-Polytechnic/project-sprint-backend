@@ -175,6 +175,7 @@ class BoardColumn(db.Model):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     key: Mapped[str | None] = mapped_column(String(32), unique=True)  # progress | plans | done для базовых колонок
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"), index=True)
     title: Mapped[str] = mapped_column(String(128))
     color: Mapped[str] = mapped_column(String(16), default="#727272")
     position: Mapped[int] = mapped_column(Integer, default=0)
@@ -184,7 +185,7 @@ class BoardColumn(db.Model):
 
     def to_dict(self) -> dict:
         return {"id": self.id, "key": self.key, "title": self.title, "color": self.color,
-                "position": self.position, "isDone": self.is_done}
+                "position": self.position, "isDone": self.is_done, "projectId": self.project_id}
 
 
 class Task(db.Model):
@@ -338,6 +339,7 @@ class Project(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(255))
     leader_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    curator_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), unique=True)
     status: Mapped[str] = mapped_column(String(16), default="progress")  # progress | done
     progress: Mapped[int] = mapped_column(Integer, default=0)
     start: Mapped[date | None] = mapped_column(Date)
@@ -361,7 +363,8 @@ class Project(db.Model):
 
     def to_dict(self, full: bool = True) -> dict:
         data = {
-            "id": self.id, "title": self.title, "leader": self.leader_id, "members": len(self.members),
+            "id": self.id, "title": self.title, "leader": self.leader_id, "curatorId": self.curator_id,
+            "members": len(self.members),
             "daysLeft": self.days_left, "progress": self.progress, "status": self.status,
             "start": iso(self.start), "end": iso(self.end),
         }
@@ -401,6 +404,8 @@ class Report(db.Model):
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+    task: Mapped[Task | None] = relationship()
+
     def to_dict(self) -> dict:
         return {"id": self.id, "author": self.author_id, "taskId": self.task_id, "title": self.title,
                 "date": ru_date(self.created_at), "createdAt": iso(self.created_at), "notes": self.notes,
@@ -416,6 +421,7 @@ class Chat(db.Model):
     title: Mapped[str] = mapped_column(String(255), default="")  # для личных чатов не используется
     is_group: Mapped[bool] = mapped_column(Boolean, default=False)
     project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
+    deletion_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

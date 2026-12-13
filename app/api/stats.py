@@ -1,12 +1,12 @@
 """Статистика. Экран #/stats: KPI, кольцевая, столбчатая и линейная диаграммы, таблица команды.
 Всё считается из реальных данных: задач и учёта часов (POST /api/worklogs)."""
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 from flask import request
 
 from ..extensions import db
-from ..models import BoardColumn, Task, User, WorkLog, today
+from ..models import APP_TZ, BoardColumn, Task, User, WorkLog, today
 from ..utils import ApiError, auth_required, search_term
 from . import api_bp
 
@@ -26,10 +26,11 @@ def stats():
     days = PERIOD_DAYS[period]
     since = now - timedelta(days=days - 1) if days else None
 
-    task_stmt = db.select(Task).join(BoardColumn)
-    log_stmt = db.select(WorkLog)
+    tomorrow = datetime.combine(now + timedelta(days=1), time.min, tzinfo=APP_TZ)
+    task_stmt = db.select(Task).join(BoardColumn).where(Task.created_at < tomorrow)
+    log_stmt = db.select(WorkLog).where(WorkLog.day <= now)
     if since:
-        task_stmt = task_stmt.where(db.func.date(Task.created_at) >= since)
+        task_stmt = task_stmt.where(Task.created_at >= datetime.combine(since, time.min, tzinfo=APP_TZ))
         log_stmt = log_stmt.where(WorkLog.day >= since)
     tasks = db.session.scalars(task_stmt).all()
     logs = db.session.scalars(log_stmt).all()
@@ -64,7 +65,7 @@ def stats():
             if 0 <= idx < 20:
                 buckets[idx] += h
         activity = [round(b, 1) for b in buckets]
-        activity_labels = [(start + timedelta(weeks=i)).strftime("%d.%m") for i in range(20)]
+        activity_labels = [(start + timedelta(weeks=i, days=6)).strftime("%d.%m") for i in range(20)]
 
     # Таблица эффективности команды
     hours_by_user = defaultdict(float)
@@ -95,6 +96,7 @@ def stats():
 
     return {
         "period": period,
+        "asOf": now.isoformat(),
         "hours": round(total_hours),
         "tasks": len(tasks),
         "completion": round(len(done_tasks) * 100 / len(tasks)) if tasks else 0,

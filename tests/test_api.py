@@ -1,7 +1,10 @@
 import io
+from datetime import timedelta
 from pathlib import Path
 
 from werkzeug.datastructures import FileStorage
+
+from app.models import today
 
 
 # ------------------------------------------------------------------ авторизация
@@ -108,6 +111,10 @@ def test_comments_and_deadlines(client, student):
     assert comments[0]["text"] == "Готово к ревью"
     assert client.get("/api/tasks/1", headers=student).json["comments"] == 5
 
+    for days in (8, 14):
+        assert client.post("/api/tasks", headers=student, json={
+            "column": "plans", "title": f"Задача на {days} дней",
+            "end": (today() + timedelta(days=days)).isoformat()}).status_code == 201
     d = client.get("/api/deadlines", headers=student).json
     assert set(d) == {"overdue", "week", "later"}
     assert all(t["columnKey"] != "done" for g in d.values() for t in g)
@@ -148,7 +155,7 @@ def test_projects(client, student, leader):
     assert client.post("/api/projects", headers=leader, json={"title": " "}).status_code == 422
     r = client.post("/api/projects", headers=leader, json={
         "title": "Новый проект", "goal": "Цель", "tasks": ["Сделать MVP"], "members": [2, 3], "leader": 4,
-        "start": "2026-10-01", "end": "2026-12-31", "stages": [{"name": "Дизайн", "percent": 20}]})
+        "start": today().isoformat(), "end": (today() + timedelta(days=14)).isoformat(), "stages": [{"name": "Дизайн", "percent": 20}]})
     assert r.status_code == 201
     p = r.json
     assert p["members"] == 3 and p["memberIds"] == [2, 3, 4] and p["stages"][0]["name"] == "Дизайн"

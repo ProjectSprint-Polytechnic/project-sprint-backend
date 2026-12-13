@@ -9,7 +9,7 @@ from flask import request
 from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
 
 from .extensions import db
-from .models import Attachment, User
+from .models import Attachment, Project, User
 
 
 class ApiError(Exception):
@@ -43,6 +43,14 @@ def current_user() -> User:
     if user is None:
         raise ApiError("Пользователь не найден", 401)
     return user
+
+
+def manages_project(user: User, project_id: int | None) -> bool:
+    """Общие ресурсы без проекта доступны для управления только руководителю."""
+    if user.is_leader:
+        return True
+    project = db.session.get(Project, project_id) if project_id is not None else None
+    return bool(project and project.curator_id == user.id)
 
 
 def auth_required(fn):

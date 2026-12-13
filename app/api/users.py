@@ -112,6 +112,8 @@ def list_users():
     users = db.session.scalars(db.select(User).order_by(User.id)).all()
     if q:
         users = [u for u in users if q in f"{u.name} {u.full_name} {u.department} {u.group}".lower()]
+    if current_user().is_leader:
+        return [{**u.to_public(), "accountRole": u.role} for u in users]
     return [u.to_public() for u in users]
 
 

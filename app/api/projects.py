@@ -2,15 +2,28 @@
 from flask import request
 
 from ..extensions import db
-from ..models import Project, ProjectStage, User
+from ..models import Chat, ChatMember, Project, ProjectStage, User
 from ..utils import (
-    ApiError, auth_required, body, current_user, get_or_404, leader_required, opt_str, parse_date, parse_int,
-    parse_user_id, req_str, search_term, str_list,
+    ApiError, auth_required, body, current_user, get_or_404, leader_required, manages_project, opt_str,
+    parse_date, parse_int, parse_user_id, req_str, search_term, str_list,
 )
 from . import api_bp
 
 
 def _apply(project: Project, data: dict) -> None:
+    if "curatorId" in data:
+        if not current_user().is_leader:
+            raise ApiError("Назначить или снять куратора может только руководитель", 403)
+        uid = parse_user_id(data["curatorId"], "curatorId")
+        if uid is not None:
+            # Lock the assignee so two simultaneous assignments get a useful conflict response.
+            curator = db.session.scalar(db.select(User).where(User.id == uid).with_for_update())
+            if curator.is_leader:
+                raise ApiError("У руководителя уже есть доступ ко всем проектам", 422)
+            other = db.session.scalar(db.select(Project.id).where(Project.curator_id == uid, Project.id != project.id))
+            if other is not None:
+                raise ApiError("Этот участник уже курирует другой проект", 409)
+        project.curator_id = uid
     if "title" in data:
         project.title = req_str(data, "title", "Название проекта")
     for key in ("goal", "relevance", "problem", "result"):
@@ -19,7 +32,10 @@ def _apply(project: Project, data: dict) -> None:
     if "tasks" in data:
         project.tasks = str_list(data["tasks"], "tasks")
     if "leader" in data:
-        project.leader_id = parse_user_id(data["leader"], "leader")
+        leader_id = parse_user_id(data["leader"], "leader")
+        if leader_id != project.leader_id and not current_user().is_leader:
+            raise ApiError("Сменить тимлида может только руководитель", 403)
+        project.leader_id = leader_id
     if "start" in data:
         project.start = parse_date(data["start"], "start")
     if "end" in data:
@@ -42,8 +58,13 @@ def _apply(project: Project, data: dict) -> None:
         if len(users) != len(set(ids)):
             raise ApiError("Не все участники найдены", 422, {"members": "Неизвестный пользователь"})
         project.members = list(users)
-    if project.leader_id and all(u.id != project.leader_id for u in project.members):
-        project.members.append(db.session.get(User, project.leader_id))
+    for uid in (project.leader_id, project.curator_id):
+        if uid and all(u.id != uid for u in project.members):
+            project.members.append(db.session.get(User, uid))
+    if "curatorId" in data and project.curator_id:
+        for chat in db.session.scalars(db.select(Chat).where(Chat.project_id == project.id)):
+            if not any(member.user_id == project.curator_id for member in chat.members):
+                chat.members.append(ChatMember(user_id=project.curator_id))
     if "stages" in data:
         stages = data["stages"]
         if not isinstance(stages, list):
@@ -95,16 +116,19 @@ def create_project():
 @auth_required
 def update_project(project_id: int):
     project, user = get_or_404(Project, project_id, "Проект"), current_user()
-    if not (user.is_leader or project.leader_id == user.id):
-        raise ApiError("Редактировать проект может руководитель или тим-лидер проекта", 403)
+    if not (manages_project(user, project.id) or project.leader_id == user.id):
+        raise ApiError("Редактировать проект могут руководитель, куратор и тимлид", 403)
     _apply(project, body())
     db.session.commit()
     return project.to_dict()
 
 
 @api_bp.delete("/projects/<int:project_id>")
-@leader_required
+@auth_required
 def delete_project(project_id: int):
-    db.session.delete(get_or_404(Project, project_id, "Проект"))
+    project = get_or_404(Project, project_id, "Проект")
+    if not manages_project(current_user(), project.id):
+        raise ApiError("Удалить проект может руководитель или куратор", 403)
+    db.session.delete(project)
     db.session.commit()
     return "", 204

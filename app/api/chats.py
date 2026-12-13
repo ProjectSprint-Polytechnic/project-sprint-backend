@@ -7,7 +7,8 @@ from flask import request
 from ..extensions import db
 from ..models import Chat, ChatMember, Message, Project, User, local, today
 from ..utils import (
-    ApiError, attach_files, auth_required, body, current_user, get_or_404, opt_str, parse_int, search_term,
+    ApiError, attach_files, auth_required, body, current_user, get_or_404, manages_project, opt_str, parse_int,
+    search_term,
 )
 from . import api_bp
 
@@ -55,7 +56,8 @@ def chat_to_dict(chat: Chat, me: User) -> dict:
     return {
         "id": chat.id, "title": title, "isGroup": chat.is_group, "members": len(chat.members),
         "memberIds": sorted(m.user_id for m in chat.members), "person": other.id if other else None,
-        "projectId": chat.project_id, "last": last_text,
+        "canModerate": chat.is_group and manages_project(me, chat.project_id),
+        "projectId": chat.project_id, "last": last_text, "deletionVersion": chat.deletion_version,
         "time": _short_time(last.created_at if last else chat.created_at),
         "lastAt": (last.created_at if last else chat.created_at).isoformat(), "unread": unread,
     }
@@ -140,6 +142,8 @@ def update_chat(chat_id: int):
     chat = db.session.get(Chat, chat_id)
     if not chat.is_group:
         raise ApiError("Личный чат нельзя изменить", 422)
+    if chat.project_id and not manages_project(me, chat.project_id):
+        raise ApiError("Изменить чат проекта может руководитель или куратор", 403)
     if "title" in data:
         chat.title = (opt_str(data, "title") or chat.title)[:255]
     present = {m.user_id for m in chat.members}
@@ -180,7 +184,10 @@ def list_messages(chat_id: int):
         stmt = stmt.where(Message.id < parse_int(args["before"], "before"))
     q = search_term()
     if q:
-        stmt = stmt.where(Message.text.ilike(f"%{q}%"))
+        # В PostgreSQL с локалью C оператор ILIKE не меняет регистр кириллицы.
+        upper = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+        normalized = db.func.translate(Message.text, upper, upper.lower())
+        stmt = stmt.where(db.func.lower(normalized).contains(q, autoescape=True))
     order = Message.id.asc() if after else Message.id.desc()
     msgs = list(db.session.scalars(stmt.order_by(order).limit(limit)))
     if not after:
@@ -209,6 +216,27 @@ def send_message(chat_id: int):
     _advance_last_read(member, msg.id)
     db.session.commit()
     return msg.to_dict(me.id), 201
+
+
+@api_bp.delete("/chats/<int:chat_id>/messages/<int:message_id>")
+@auth_required
+def delete_message(chat_id: int, message_id: int):
+    from .files import purge
+
+    me = current_user()
+    _membership(chat_id, me.id)
+    chat = db.session.get(Chat, chat_id)
+    message = db.session.scalar(db.select(Message).where(
+        Message.id == message_id, Message.chat_id == chat_id).with_for_update())
+    if not message:
+        raise ApiError("Сообщение не найдено", 404)
+    if message.author_id != me.id and not (chat.is_group and manages_project(me, chat.project_id)):
+        raise ApiError("Вы можете удалить только своё сообщение", 403)
+    purge("message", message.id)
+    db.session.delete(message)
+    chat.deletion_version = Chat.deletion_version + 1
+    db.session.commit()
+    return "", 204
 
 
 @api_bp.post("/chats/<int:chat_id>/read")

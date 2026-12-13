@@ -2,9 +2,9 @@
 from flask import request
 
 from ..extensions import db
-from ..models import Report, Task
+from ..models import Project, Report, Task
 from ..utils import (
-    ApiError, attach_files, auth_required, body, current_user, get_or_404, opt_str, parse_int, search_term,
+    ApiError, attach_files, auth_required, body, current_user, get_or_404, manages_project, opt_str, parse_int, search_term,
 )
 from . import api_bp
 
@@ -15,8 +15,11 @@ def list_reports():
     """По умолчанию — мои отчёты. ?all=1 — все (для руководителя), ?q= поиск."""
     user = current_user()
     stmt = db.select(Report).order_by(Report.created_at.desc(), Report.id.desc())
-    if not (request.args.get("all") == "1" and user.is_leader):
+    if request.args.get("all") != "1":
         stmt = stmt.where(Report.author_id == user.id)
+    elif not user.is_leader:
+        managed_tasks = db.select(Task.id).join(Project).where(Project.curator_id == user.id)
+        stmt = stmt.where((Report.author_id == user.id) | Report.task_id.in_(managed_tasks))
     reports = db.session.scalars(stmt).all()
     q = search_term()
     if q:
@@ -44,7 +47,7 @@ def create_report():
 
 def _own(report_id: int) -> Report:
     report, user = get_or_404(Report, report_id, "Отчёт"), current_user()
-    if report.author_id != user.id and not user.is_leader:
+    if report.author_id != user.id and not manages_project(user, report.task and report.task.project_id):
         raise ApiError("Нет доступа к отчёту", 403)
     return report
 
